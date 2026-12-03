@@ -34,6 +34,11 @@ async function handleHealth(request) {
 
 function exactApiRouteHandler(request, env, url) {
   switch (`${request.method} ${url.pathname}`) {
+    case 'GET /api/speed-cameras/manifest':
+    case 'GET /api/speed-cameras/snapshot':
+      return () => env.SPEED_CAMERA_API
+        ? env.SPEED_CAMERA_API.fetch(request)
+        : jsonResponse({ error: 'Speed camera service unavailable' }, 503, request);
     case 'GET /api/health':
       return () => handleHealth(request);
     case 'GET /api/me':

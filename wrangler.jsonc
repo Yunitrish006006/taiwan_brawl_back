@@ -6,6 +6,9 @@
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
+	"services": [
+        { "binding": "SPEED_CAMERA_API", "service": "taiwan-brawl-speed-camera-production" }
+    ],
 	"observability": {
 		"enabled": true
 	},
