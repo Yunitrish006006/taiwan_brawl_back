@@ -42,4 +42,10 @@ test('publishes separately with last good snapshot and versioned mobile routes',
   const proxied = await handleApiRequest(new Request(manifestUrl), { SPEED_CAMERA_API: { fetch: async request => handleSpeedCameraRequest(request, env, new URL(request.url)) } }, manifestUrl, {});
   assert.equal(proxied.status, 200);
   assert.match((await proxied.json()).coverage, /彰化/);
+  const compatibleUrl = new URL('https://example.test/api/speed-cameras/manifest?dataset=mobile');
+  const compatible = await handleApiRequest(new Request(compatibleUrl), { SPEED_CAMERA_API: { fetch: async request => handleSpeedCameraRequest(request, env, new URL(request.url)) } }, compatibleUrl, {});
+  assert.equal((await compatible.json()).source, 'POLICE-MOBILE');
+  const compatibleSnapshot = new URL(`https://example.test/api/speed-cameras/snapshot?dataset=mobile&version=${first.contentSha256}`);
+  const throughExistingRoute = await handleApiRequest(new Request(compatibleSnapshot), { SPEED_CAMERA_API: { fetch: async request => handleSpeedCameraRequest(request, env, new URL(request.url)) } }, compatibleSnapshot, {});
+  assert.equal((await throughExistingRoute.json()).recordCount, 12);
 });

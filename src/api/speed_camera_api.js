@@ -6,10 +6,14 @@ import { readMobilePublication } from '../speed_camera/mobile_catalog.js';
 export { validateCameraSnapshot } from '../speed_camera/snapshots.js';
 
 export async function handleSpeedCameraRequest(request, env, url) {
-  const mobile = url.pathname.startsWith('/api/speed-cameras/mobile/');
+  const dataset = url.searchParams.get('dataset');
+  const mobile = dataset === 'mobile' || url.pathname.startsWith('/api/speed-cameras/mobile/');
   const mode = ['/api/speed-cameras/manifest', '/api/speed-cameras/mobile/manifest'].includes(url.pathname) ? 'manifest' :
     ['/api/speed-cameras/snapshot', '/api/speed-cameras/mobile/snapshot'].includes(url.pathname) ? 'snapshot' : null;
   if (request.method !== 'GET' || !mode) return null;
+  if (dataset !== null && dataset !== 'mobile') {
+    return jsonResponse({ error: 'Invalid speed-camera dataset' }, 400, request);
+  }
 
   if (!env.SPEED_CAMERA_DATA || typeof env.SPEED_CAMERA_DATA.get !== 'function') {
     return jsonResponse({ error: 'Speed-camera dataset is not configured' }, 503, request);
