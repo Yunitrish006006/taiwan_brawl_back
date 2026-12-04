@@ -1,0 +1,113 @@
+import { hashPoints, MAX_BYTES } from './snapshots.js';
+
+export const MOBILE_CATALOG_KEY = 'mobile-camera:catalog:v1';
+export const MOBILE_SOURCES = Object.freeze([
+  { id: 'changhua-hemei', agency: '彰化縣警察局和美分局', url: 'https://www.chpb.gov.tw/hemei/Announcement/C042100?ID=16b30f6b-8da4-4182-9c3a-7a9d3b4c67e5&PageIndex=1&PageType=1' },
+  { id: 'changhua-fangyuan', agency: '彰化縣警察局芳苑分局', url: 'https://www.chpb.gov.tw/fangyuan/Announcement/C053100?ID=afe34ce3-4296-401a-bfe9-488dd72f21db&PageIndex=1&PageType=1' },
+]);
+
+function text(html) {
+  return html.replace(/<[^>]*>/g, '').replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, value) => String.fromCodePoint(Number(value)))
+    .replace(/\s+/g, ' ').trim();
+}
+
+// Parse only the official 6-column enforcement table. Refuse incomplete or
+// changed source pages so a transient response never replaces last-good data.
+export function parseMobileTable(html, source) {
+  if (typeof html !== 'string' || new TextEncoder().encode(html).length > 2_000_000 ||
+      !html.includes('移動式測速') || !html.includes('經度') || !html.includes('緯度')) {
+    throw new Error('Mobile camera source missing expected content');
+  }
+  const tables = [...html.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi)];
+  const points = [];
+  for (const [, table] of tables) {
+    for (const [, row] of table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+      const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(m => text(m[1]));
+      if (cells.length !== 6 || !/^\d+$/.test(cells[0])) continue;
+      const [, address, rawLimit, directionRaw, lon, lat] = cells;
+      const longitude = Number(lon), latitude = Number(lat), speedLimitKmh = Number(rawLimit);
+      if (!address || !directionRaw || !lon || !lat || !Number.isFinite(latitude) || latitude < 18 || latitude > 27 ||
+          !Number.isFinite(longitude) || longitude < 115 || longitude > 124 ||
+          !Number.isInteger(speedLimitKmh) || speedLimitKmh < 10 || speedLimitKmh > 130) {
+        throw new Error('Invalid mobile camera row');
+      }
+      points.push({
+        id: `mobile:${source.id}:${encodeURIComponent(address)}:${latitude.toFixed(6)}:${longitude.toFixed(6)}:${encodeURIComponent(directionRaw)}`,
+        type: 'mobile_enforcement_location', source: source.id, sourceUrl: source.url,
+        agency: source.agency, city: '彰化縣', address, directionRaw, latitude, longitude, speedLimitKmh,
+      });
+    }
+  }
+  if (points.length < 5 || new Set(points.map(p => p.id)).size !== points.length) {
+    throw new Error('Mobile camera source has too few or duplicate points');
+  }
+  return points;
+}
+
+export function validMobileSnapshot(snapshot) {
+  if (snapshot?.schemaVersion !== 1 || snapshot.source !== 'POLICE-MOBILE' ||
+      !Number.isFinite(Date.parse(snapshot.generatedAt)) || !Array.isArray(snapshot.points) ||
+      snapshot.recordCount !== snapshot.points.length || snapshot.points.length < 1 || snapshot.points.length > 30000 ||
+      !/^[a-f0-9]{64}$/.test(snapshot.contentSha256 ?? '')) return false;
+  const seen = new Set();
+  return snapshot.points.every(p => {
+    if (!p || typeof p.id !== 'string' || !p.id.startsWith('mobile:') || seen.has(p.id) ||
+      p.type !== 'mobile_enforcement_location' || typeof p.address !== 'string' || !p.address.trim() ||
+      typeof p.directionRaw !== 'string' || !Number.isFinite(p.latitude) || p.latitude < 18 || p.latitude > 27 ||
+      !Number.isFinite(p.longitude) || p.longitude < 115 || p.longitude > 124 ||
+      !Number.isInteger(p.speedLimitKmh) || p.speedLimitKmh < 10 || p.speedLimitKmh > 130) return false;
+    seen.add(p.id); return true;
+  });
+}
+
+export async function readMobilePublication(kv, version = null) {
+  let catalog;
+  try { catalog = JSON.parse(await kv.get(MOBILE_CATALOG_KEY)); } catch { return null; }
+  for (const snapshot of [catalog?.current, catalog?.previous]) {
+    if (validMobileSnapshot(snapshot) && (version === null || snapshot.contentSha256 === version) &&
+        await hashPoints(snapshot.points) === snapshot.contentSha256) return snapshot;
+  }
+  return null;
+}
+
+export async function syncMobileCatalog(env, fetcher = fetch) {
+  const kv = env?.SPEED_CAMERA_DATA;
+  if (!kv?.get || !kv?.put) throw new Error('Mobile camera storage unavailable');
+  const all = [];
+  for (const source of MOBILE_SOURCES) {
+    const response = await fetcher(source.url, { signal: AbortSignal.timeout(30000), redirect: 'error' });
+    if (!response.ok) throw new Error(`Mobile camera source unavailable: ${source.id}`);
+    if (Number(response.headers.get('content-length')) > 2_000_000 || !response.body) {
+      throw new Error('Mobile camera source exceeds size limit');
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let size = 0, body = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 2_000_000) throw new Error('Mobile camera source exceeds size limit');
+        body += decoder.decode(value, { stream: true });
+      }
+      body += decoder.decode();
+    } finally { reader.releaseLock(); }
+    all.push(...parseMobileTable(body, source));
+  }
+  all.sort((a, b) => a.id.localeCompare(b.id));
+  const contentSha256 = await hashPoints(all);
+  const old = await readMobilePublication(kv);
+  if (old?.contentSha256 === contentSha256) return { updated: false, recordCount: old.recordCount };
+  if (old && all.length < old.recordCount * 0.8) throw new Error('Mobile camera record count dropped unexpectedly');
+  const current = { schemaVersion: 1, source: 'POLICE-MOBILE', generatedAt: new Date().toISOString(),
+    recordCount: all.length, contentSha256, coverage: '彰化縣和美、芳苑分局公告地點',
+    sources: MOBILE_SOURCES.map(({ agency, url }) => ({ agency, url })), points: all };
+  if (!validMobileSnapshot(current)) throw new Error('Invalid mobile camera snapshot');
+  const payload = JSON.stringify({ format: 1, current, previous: old });
+  if (new TextEncoder().encode(payload).length > MAX_BYTES) throw new Error('Mobile camera catalog too large');
+  await kv.put(MOBILE_CATALOG_KEY, payload);
+  return { updated: true, recordCount: current.recordCount };
+}
