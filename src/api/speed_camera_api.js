@@ -1,12 +1,14 @@
 import { corsHeaders, jsonResponse } from '../core/utils.js';
 
 import { readPublication, snapshotVersion } from '../speed_camera/snapshots.js';
+import { readMobilePublication } from '../speed_camera/mobile_catalog.js';
 
 export { validateCameraSnapshot } from '../speed_camera/snapshots.js';
 
 export async function handleSpeedCameraRequest(request, env, url) {
-  const mode = url.pathname === '/api/speed-cameras/manifest' ? 'manifest' :
-    url.pathname === '/api/speed-cameras/snapshot' ? 'snapshot' : null;
+  const mobile = url.pathname.startsWith('/api/speed-cameras/mobile/');
+  const mode = ['/api/speed-cameras/manifest', '/api/speed-cameras/mobile/manifest'].includes(url.pathname) ? 'manifest' :
+    ['/api/speed-cameras/snapshot', '/api/speed-cameras/mobile/snapshot'].includes(url.pathname) ? 'snapshot' : null;
   if (request.method !== 'GET' || !mode) return null;
 
   if (!env.SPEED_CAMERA_DATA || typeof env.SPEED_CAMERA_DATA.get !== 'function') {
@@ -20,7 +22,8 @@ export async function handleSpeedCameraRequest(request, env, url) {
 
   let snapshot;
   try {
-    ({ snapshot } = await readPublication(env.SPEED_CAMERA_DATA, version));
+    if (mobile) snapshot = await readMobilePublication(env.SPEED_CAMERA_DATA, version);
+    else ({ snapshot } = await readPublication(env.SPEED_CAMERA_DATA, version));
   } catch {
     return jsonResponse({ error: 'Speed-camera dataset temporarily unavailable' }, 503, request);
   }
@@ -35,6 +38,7 @@ export async function handleSpeedCameraRequest(request, env, url) {
     generatedAt: snapshot.generatedAt,
     recordCount: snapshot.recordCount,
     version: snapshotVersion(snapshot),
+    ...(mobile ? { coverage: snapshot.coverage, sources: snapshot.sources } : {}),
   };
 
   return new Response(JSON.stringify(mode === 'manifest' ? metadata : snapshot), {
