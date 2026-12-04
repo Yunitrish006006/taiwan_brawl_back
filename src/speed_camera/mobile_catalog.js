@@ -1,10 +1,13 @@
 import { hashPoints, MAX_BYTES } from './snapshots.js';
+import { parseCsvObjects } from './csv.js';
+import taichungReferences from './taichung_references.js';
 
 export const MOBILE_CATALOG_KEY = 'mobile-camera:catalog:v1';
 export const MOBILE_SOURCES = Object.freeze([
   { id: 'changhua-hemei', agency: '彰化縣警察局和美分局', url: 'https://www.chpb.gov.tw/hemei/Announcement/C042100?ID=16b30f6b-8da4-4182-9c3a-7a9d3b4c67e5&PageIndex=1&PageType=1' },
   { id: 'changhua-fangyuan', agency: '彰化縣警察局芳苑分局', url: 'https://www.chpb.gov.tw/fangyuan/Announcement/C053100?ID=afe34ce3-4296-401a-bfe9-488dd72f21db&PageIndex=1&PageType=1' },
   { id: 'hsinchu-city', agency: '新竹市警察局交通警察隊', city: '新竹市', url: 'https://tra6.hccp.gov.tw/trafficweb/pages/camera' },
+  { id: 'taichung-city', agency: '臺中市政府警察局', city: '臺中市', url: 'https://newdatacenter.taichung.gov.tw/api/v1/no-auth/resource.download?rid=98a68386-8664-4004-a00b-5318e826646e' },
 ]);
 
 function text(html) {
@@ -55,6 +58,46 @@ export function parseMobileTable(html, source) {
   return points;
 }
 
+// A reference is eligible only while the current official row matches all four
+// audited fields. The coordinate is explicitly approximate and never presented
+// as a police-provided enforcement-device coordinate.
+export function parseTaichungMobileCsv(csv, source) {
+  let rows;
+  try {
+    rows = parseCsvObjects(csv);
+  } catch (error) {
+    // Some official exports end mid-quoted final row. Never repair or publish
+    // that row: parse only complete preceding records, and reject all other
+    // malformed input. Last-good and per-source count safeguards still apply.
+    const lastNewline = csv.lastIndexOf('\n');
+    const tail = csv.slice(lastNewline + 1);
+    if (error.message !== 'Unclosed quoted CSV field' || lastNewline < 0 ||
+        !/^"\d+",/.test(tail) || !tail.endsWith(',"')) throw error;
+    rows = parseCsvObjects(csv.slice(0, lastNewline + 1));
+  }
+  if (rows.length < 5 || !['行政區', '取締地點', '取締行向', '速限Speed'].every(k => k in rows[0])) {
+    throw new Error('Taichung announcement missing expected rows or columns');
+  }
+  const key = (district, address, direction, speed) => JSON.stringify([district, address, direction, speed].map(x => x.trim()));
+  const index = new Map(taichungReferences.map(p => [key(p.district, p.address, p.direction, p.speed), p]));
+  const seen = new Set();
+  const points = [];
+  for (const row of rows) {
+    const match = index.get(key(row['行政區'], row['取締地點'], row['取締行向'], row['速限Speed']));
+    if (!match) continue;
+    const id = `mobile:taichung-city:${encodeURIComponent(match.district)}:${encodeURIComponent(match.address)}:${encodeURIComponent(match.direction)}`;
+    if (seen.has(id)) throw new Error('Duplicate Taichung announcement');
+    seen.add(id);
+    const osm = match.coordinateSource === 'osm_intersection_reference';
+    points.push({ id, type: 'mobile_enforcement_location', source: source.id, sourceUrl: source.url,
+      agency: source.agency, city: source.city, address: `${match.district}${match.address}${osm ? '（OSM 路口參考位置，© OpenStreetMap 貢獻者）' : '（門牌參考位置）'}`,
+      directionRaw: match.direction, latitude: match.latitude, longitude: match.longitude,
+      speedLimitKmh: Number(match.speed), locationPrecision: 'approximate', coordinateSource: match.coordinateSource,
+      coordinateSourceUrl: osm ? 'https://www.openstreetmap.org/copyright' : 'https://data.gov.tw/dataset/177460' });
+  }
+  return points;
+}
+
 export function validMobileSnapshot(snapshot) {
   if (snapshot?.schemaVersion !== 1 || snapshot.source !== 'POLICE-MOBILE' ||
       !Number.isFinite(Date.parse(snapshot.generatedAt)) || !Array.isArray(snapshot.points) ||
@@ -66,7 +109,10 @@ export function validMobileSnapshot(snapshot) {
       p.type !== 'mobile_enforcement_location' || typeof p.address !== 'string' || !p.address.trim() ||
       typeof p.directionRaw !== 'string' || !Number.isFinite(p.latitude) || p.latitude < 18 || p.latitude > 27 ||
       !Number.isFinite(p.longitude) || p.longitude < 115 || p.longitude > 124 ||
-      !Number.isInteger(p.speedLimitKmh) || p.speedLimitKmh < 10 || p.speedLimitKmh > 130) return false;
+      !Number.isInteger(p.speedLimitKmh) || p.speedLimitKmh < 10 || p.speedLimitKmh > 130 ||
+      (p.locationPrecision !== undefined && (p.locationPrecision !== 'approximate' ||
+        !['government_house_reference', 'osm_intersection_reference'].includes(p.coordinateSource) ||
+        typeof p.coordinateSourceUrl !== 'string'))) return false;
     seen.add(p.id); return true;
   });
 }
@@ -88,6 +134,7 @@ export async function syncMobileCatalog(env, fetcher = fetch) {
   const all = [];
   const included = [];
   let freshSources = 0;
+  let taichungValidated = false;
   for (const source of MOBILE_SOURCES) {
     const prior = old?.points.filter(point => point.source === source.id) ?? [];
     try {
@@ -109,10 +156,11 @@ export async function syncMobileCatalog(env, fetcher = fetch) {
       }
       body += decoder.decode();
     } finally { reader.releaseLock(); }
-    const points = parseMobileTable(body, source);
-    if (prior.length && points.length < prior.length * 0.8) throw new Error('Source count dropped unexpectedly');
+    const points = source.id === 'taichung-city' ? parseTaichungMobileCsv(body, source) : parseMobileTable(body, source);
+    if (source.id === 'taichung-city') taichungValidated = true;
+    if (source.id !== 'taichung-city' && prior.length && points.length < prior.length * 0.8) throw new Error('Source count dropped unexpectedly');
     all.push(...points);
-    included.push(source);
+    if (points.length) included.push(source);
     freshSources++;
     } catch (error) {
       if (prior.length) { all.push(...prior); included.push(source); }
@@ -123,7 +171,7 @@ export async function syncMobileCatalog(env, fetcher = fetch) {
   all.sort((a, b) => a.id.localeCompare(b.id));
   const contentSha256 = await hashPoints(all);
   if (old?.contentSha256 === contentSha256) return { updated: false, recordCount: old.recordCount };
-  if (old && all.length < old.recordCount * 0.8) throw new Error('Mobile camera record count dropped unexpectedly');
+  if (old && all.length < old.recordCount * 0.8 && !taichungValidated) throw new Error('Mobile camera record count dropped unexpectedly');
   const current = { schemaVersion: 1, source: 'POLICE-MOBILE', generatedAt: new Date().toISOString(),
     recordCount: all.length, contentSha256, coverage: included.map(({ agency }) => agency).join('、'),
     sources: included.map(({ agency, url }) => ({ agency, url })), points: all };

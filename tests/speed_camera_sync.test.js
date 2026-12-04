@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/speed_camera/staging_worker.js';
+import refs from '../src/speed_camera/taichung_references.js';
+import { MOBILE_SOURCES } from '../src/speed_camera/mobile_catalog.js';
 import {
   createValidatedSnapshotFromCsv, syncOfficialSpeedCameraData, OFFICIAL_CSV_URL
 } from '../src/speed_camera/sync.js';
@@ -16,7 +18,9 @@ test('the scheduled data Worker publishes the official catalog', async t => {
     `<tr>${[i + 1, `測試路${i}`, 50, '雙向', 120.1 + i / 1000, 24.1].map(v => `<td>${v}</td>`).join('')}</tr>`).join('')}</table>`;
   const hsinchu = `移動式測速 經度 緯度<table>${Array.from({length: 6}, (_, i) =>
     `<tr>${[`新竹測試路${i}`, 50, 120.9 + i / 1000, 24.8, '移動式'].map(v => `<td>${v}</td>`).join('')}</tr>`).join('')}</table>`;
-  const fetch = t.mock.method(globalThis, 'fetch', async url => new Response(url === OFFICIAL_CSV_URL ? csv : url.includes('hccp.gov.tw') ? hsinchu : mobile));
+  const quote = x => `"${String(x).replaceAll('"', '""')}"`;
+  const taichung = '行政區,取締地點,取締行向,速限Speed\n' + refs.slice(0,6).map(p=>[p.district,p.address,p.direction,p.speed].map(quote).join(',')).join('\n');
+  const fetch = t.mock.method(globalThis, 'fetch', async url => new Response(url === OFFICIAL_CSV_URL ? csv : url.includes('hccp.gov.tw') ? hsinchu : url.includes('newdatacenter') ? taichung : mobile));
   const env = { SPEED_CAMERA_DATA: {
     get: async () => null,
     put: async (key, payload) => writes.push([key, JSON.parse(payload)])
@@ -24,10 +28,10 @@ test('the scheduled data Worker publishes the official catalog', async t => {
   const tasks = [];
   worker.scheduled({}, env, { waitUntil: task => tasks.push(task) });
   await Promise.all(tasks);
-  assert.equal(fetch.mock.callCount(), 4);
+  assert.equal(fetch.mock.callCount(), 1 + MOBILE_SOURCES.length);
   assert.ok(fetch.mock.calls.some(call => call.arguments[0] === OFFICIAL_CSV_URL));
   assert.equal(writes.find(([key]) => key === 'npa7320:catalog:v1')[1].current.recordCount, 510);
-  assert.equal(writes.find(([key]) => key === 'mobile-camera:catalog:v1')[1].current.recordCount, 18);
+  assert.equal(writes.find(([key]) => key === 'mobile-camera:catalog:v1')[1].current.recordCount, 24);
 });
 
 test('Cron build yields deterministic normalized point hash', async () => {

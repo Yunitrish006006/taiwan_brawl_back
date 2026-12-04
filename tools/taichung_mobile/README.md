@@ -28,3 +28,13 @@ python3 tools/taichung_mobile/osm_intersections.py --audit data/taichung_mobile/
 python3 tools/taichung_mobile/osm_gis_context.py --candidates osm-candidates.csv --gis GIS.csv --output osm-context.csv
 python3 -m unittest discover -s tools/taichung_mobile -p 'test_*.py'
 ```
+
+## 行動提醒用參考位置
+
+`build_reference.py` 由上述審查表產生 `src/speed_camera/taichung_references.js`。條件為完整門牌參考座標，或單一 OSM 路口候選群且該行政區 300 公尺內有 GIS 門牌，並且公告限速為單一有效整數。本版本分別為 135、52 筆，共 187 筆；OSM 路口採群內距離中心最近的實際道路節點，仍僅表示路口參考位置。
+
+排程每次讀取警方 CSV，只為行政區、原始公告地點、行向和速限四個欄位均與參考檔一致的紀錄提供位置；公告刪除或更動時不繼續使用舊參考座標。警局 CSV 最後一行目前為未結束的引號且無換行：匯入器僅在這種特定尾列損壞時整行丟棄，不補造內容；其他格式錯誤則整個來源失敗並保留上次可用版本。公告或門牌與 OSM 地圖更新後，須重新執行盤點和參考檔產生程序；警方資料的自動更新不會自動重新估算參考座標。
+
+```sh
+python3 tools/taichung_mobile/build_reference.py --audit data/taichung_mobile/2026-12-04-osm-intersection-review.csv --output src/speed_camera/taichung_references.js
+```
