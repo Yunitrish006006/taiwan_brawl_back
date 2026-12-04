@@ -13,3 +13,18 @@ python3 tools/taichung_mobile/audit.py --police POLICE.csv --addresses GIS.csv -
 `unique_house_reference` 表示同一門牌找到的 GIS 座標彼此距離不超過約 10 公尺，不是已驗證執法點；`no_exact_match` 表示無法以完整門牌唯一比對；`no_exact_house_address` 表示公告沒有可解析的完整門牌；`ambiguous_multiple_locations` 表示同一門牌有相距較遠的座標。所有結果均需進一步確認道路、側別、公告方向及座標用途。若警方公告或 GIS 改版，必須重新執行比對。
 
 2026-12-04 盤點：386 筆中，135 筆可取得門牌參考座標、40 筆沒有匹配、211 筆沒有可解析的完整門牌。這些資料尚未接入 App 或正式服務。
+
+## OSM 路口候選盤點
+
+- 地圖來源：[OpenStreetMap](https://www.openstreetmap.org/copyright)，由 [Geofabrik 臺灣資料](https://download.geofabrik.de/asia/taiwan.html)提供 2026-12-03 快照，檔案 `taiwan-261203.osm.pbf`，MD5 `9b68d34c1feff4cd19429ca28b1a3835`。© OpenStreetMap contributors，ODbL 1.0；見 [OSMF geocoding 指引](https://osmfoundation.org/wiki/Licence/Community_Guidelines/Geocoding_-_Guideline)。結果中 OSM 節點資訊以 ODbL 1.0 提供；警方公告及政府門牌資料依各來源授權。
+- 輸入是本目錄前述警方與門牌盤點結果；只處理帶有「與」「近」「、」且能分出兩條完整路名的公告。道路名稱需在 OSM 的 name/name:zh/alt_name 中直接匹配（僅正規化臺/台及全半形），且只取兩條道路共用的節點。多道路、地標與道路里程等描述不強行解析。
+- `osm_candidates` 列出 OSM node id、緯度、經度；相距 80 公尺內的相鄰節點聚成一組，`osm_max_span_m` 是所有候選節點之間的最大直線距離。`one_cluster_review_district` 只是同一組候選，不代表已驗證設備座標、道路方向或行政區；`multiple_clusters_review` 表示有多組候選。上下匝道、平行道路、分隔道路和行政區交界都需複核，系統不會自行選出設備座標。
+- `gis_announced_district_distance_m` 是候選節點到警方所列行政區中最近 GIS 門牌的距離，上限 300 公尺；它不是行政區邊界驗證。`gis_nearest_district_code` 和距離可揭露靠近行政區交界的情形。1 筆未找到 300 公尺內相同行政區門牌；另有 4 筆最近門牌屬另一區，即便也有相同行政區門牌仍須留意。
+- 2026-12-04：386 筆公告中，55 筆找到一組道路共用節點，31 筆可解析雙路名但沒有共用節點，300 筆未檢查（其中包含已有門牌參考位置和不能保守解析為兩條道路的地點）。55 筆中，54 筆在 300 公尺內找到警方所列行政區的門牌。結果均僅供人工核對，尚未加入正式資料庫及 App。
+
+```sh
+python3 -m pip install -r tools/taichung_mobile/requirements-osm.txt
+python3 tools/taichung_mobile/osm_intersections.py --audit data/taichung_mobile/2026-12-04-address-reference.csv --pbf TAIWAN.osm.pbf --output osm-candidates.csv
+python3 tools/taichung_mobile/osm_gis_context.py --candidates osm-candidates.csv --gis GIS.csv --output osm-context.csv
+python3 -m unittest discover -s tools/taichung_mobile -p 'test_*.py'
+```
