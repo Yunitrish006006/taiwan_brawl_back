@@ -4,6 +4,7 @@ export const MOBILE_CATALOG_KEY = 'mobile-camera:catalog:v1';
 export const MOBILE_SOURCES = Object.freeze([
   { id: 'changhua-hemei', agency: '彰化縣警察局和美分局', url: 'https://www.chpb.gov.tw/hemei/Announcement/C042100?ID=16b30f6b-8da4-4182-9c3a-7a9d3b4c67e5&PageIndex=1&PageType=1' },
   { id: 'changhua-fangyuan', agency: '彰化縣警察局芳苑分局', url: 'https://www.chpb.gov.tw/fangyuan/Announcement/C053100?ID=afe34ce3-4296-401a-bfe9-488dd72f21db&PageIndex=1&PageType=1' },
+  { id: 'hsinchu-city', agency: '新竹市警察局交通警察隊', city: '新竹市', url: 'https://tra6.hccp.gov.tw/trafficweb/pages/camera' },
 ]);
 
 function text(html) {
@@ -13,11 +14,11 @@ function text(html) {
     .replace(/\s+/g, ' ').trim();
 }
 
-// Parse only the official 6-column enforcement table. Refuse incomplete or
-// changed source pages so a transient response never replaces last-good data.
+// Parse the published enforcement tables. Refuse incomplete or changed source
+// pages so a transient response never replaces last-good data.
 export function parseMobileTable(html, source) {
   if (typeof html !== 'string' || new TextEncoder().encode(html).length > 2_000_000 ||
-      !html.includes('移動式測速') || !html.includes('經度') || !html.includes('緯度')) {
+      !html.includes('移動式') || !html.includes('經度') || !html.includes('緯度')) {
     throw new Error('Mobile camera source missing expected content');
   }
   const tables = [...html.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi)];
@@ -25,10 +26,18 @@ export function parseMobileTable(html, source) {
   for (const [, table] of tables) {
     for (const [, row] of table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
       const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(m => text(m[1]));
-      if (cells.length !== 6 || !/^\d+$/.test(cells[0])) continue;
-      const [, address, rawLimit, directionRaw, lon, lat] = cells;
+      let address, rawLimit, directionRaw, lon, lat;
+      if (source.id === 'hsinchu-city') {
+        if (cells.length !== 5 || cells[4] !== '移動式') continue;
+        [address, rawLimit, lon, lat] = cells;
+        // Only retain explicit compass directions; other destinations remain unknown.
+        directionRaw = address.match(/[（(](往東|往西|往南|往北|北上|南下|雙向)[）)]/)?.[1] ?? '';
+      } else {
+        if (cells.length !== 6 || !/^\d+$/.test(cells[0])) continue;
+        [, address, rawLimit, directionRaw, lon, lat] = cells;
+      }
       const longitude = Number(lon), latitude = Number(lat), speedLimitKmh = Number(rawLimit);
-      if (!address || !directionRaw || !lon || !lat || !Number.isFinite(latitude) || latitude < 18 || latitude > 27 ||
+      if (!address || !lon || !lat || !Number.isFinite(latitude) || latitude < 18 || latitude > 27 ||
           !Number.isFinite(longitude) || longitude < 115 || longitude > 124 ||
           !Number.isInteger(speedLimitKmh) || speedLimitKmh < 10 || speedLimitKmh > 130) {
         throw new Error('Invalid mobile camera row');
@@ -36,7 +45,7 @@ export function parseMobileTable(html, source) {
       points.push({
         id: `mobile:${source.id}:${encodeURIComponent(address)}:${latitude.toFixed(6)}:${longitude.toFixed(6)}:${encodeURIComponent(directionRaw)}`,
         type: 'mobile_enforcement_location', source: source.id, sourceUrl: source.url,
-        agency: source.agency, city: '彰化縣', address, directionRaw, latitude, longitude, speedLimitKmh,
+        agency: source.agency, city: source.city ?? '彰化縣', address, directionRaw, latitude, longitude, speedLimitKmh,
       });
     }
   }
@@ -75,8 +84,13 @@ export async function readMobilePublication(kv, version = null) {
 export async function syncMobileCatalog(env, fetcher = fetch) {
   const kv = env?.SPEED_CAMERA_DATA;
   if (!kv?.get || !kv?.put) throw new Error('Mobile camera storage unavailable');
+  const old = await readMobilePublication(kv);
   const all = [];
+  const included = [];
+  let freshSources = 0;
   for (const source of MOBILE_SOURCES) {
+    const prior = old?.points.filter(point => point.source === source.id) ?? [];
+    try {
     const response = await fetcher(source.url, { signal: AbortSignal.timeout(30000), redirect: 'error' });
     if (!response.ok) throw new Error(`Mobile camera source unavailable: ${source.id}`);
     if (Number(response.headers.get('content-length')) > 2_000_000 || !response.body) {
@@ -95,16 +109,24 @@ export async function syncMobileCatalog(env, fetcher = fetch) {
       }
       body += decoder.decode();
     } finally { reader.releaseLock(); }
-    all.push(...parseMobileTable(body, source));
+    const points = parseMobileTable(body, source);
+    if (prior.length && points.length < prior.length * 0.8) throw new Error('Source count dropped unexpectedly');
+    all.push(...points);
+    included.push(source);
+    freshSources++;
+    } catch (error) {
+      if (prior.length) { all.push(...prior); included.push(source); }
+      console.warn(`Mobile camera source unavailable: ${source.id}`, String(error));
+    }
   }
+  if (!freshSources) throw new Error('No mobile camera sources available');
   all.sort((a, b) => a.id.localeCompare(b.id));
   const contentSha256 = await hashPoints(all);
-  const old = await readMobilePublication(kv);
   if (old?.contentSha256 === contentSha256) return { updated: false, recordCount: old.recordCount };
   if (old && all.length < old.recordCount * 0.8) throw new Error('Mobile camera record count dropped unexpectedly');
   const current = { schemaVersion: 1, source: 'POLICE-MOBILE', generatedAt: new Date().toISOString(),
-    recordCount: all.length, contentSha256, coverage: '彰化縣和美、芳苑分局公告地點',
-    sources: MOBILE_SOURCES.map(({ agency, url }) => ({ agency, url })), points: all };
+    recordCount: all.length, contentSha256, coverage: included.map(({ agency }) => agency).join('、'),
+    sources: included.map(({ agency, url }) => ({ agency, url })), points: all };
   if (!validMobileSnapshot(current)) throw new Error('Invalid mobile camera snapshot');
   const payload = JSON.stringify({ format: 1, current, previous: old });
   if (new TextEncoder().encode(payload).length > MAX_BYTES) throw new Error('Mobile camera catalog too large');

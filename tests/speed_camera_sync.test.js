@@ -14,7 +14,9 @@ test('the scheduled data Worker publishes the official catalog', async t => {
   const writes = [];
   const mobile = `移動式測速 經度 緯度<table>${Array.from({length: 6}, (_, i) =>
     `<tr>${[i + 1, `測試路${i}`, 50, '雙向', 120.1 + i / 1000, 24.1].map(v => `<td>${v}</td>`).join('')}</tr>`).join('')}</table>`;
-  const fetch = t.mock.method(globalThis, 'fetch', async url => new Response(url === OFFICIAL_CSV_URL ? csv : mobile));
+  const hsinchu = `移動式測速 經度 緯度<table>${Array.from({length: 6}, (_, i) =>
+    `<tr>${[`新竹測試路${i}`, 50, 120.9 + i / 1000, 24.8, '移動式'].map(v => `<td>${v}</td>`).join('')}</tr>`).join('')}</table>`;
+  const fetch = t.mock.method(globalThis, 'fetch', async url => new Response(url === OFFICIAL_CSV_URL ? csv : url.includes('hccp.gov.tw') ? hsinchu : mobile));
   const env = { SPEED_CAMERA_DATA: {
     get: async () => null,
     put: async (key, payload) => writes.push([key, JSON.parse(payload)])
@@ -22,10 +24,10 @@ test('the scheduled data Worker publishes the official catalog', async t => {
   const tasks = [];
   worker.scheduled({}, env, { waitUntil: task => tasks.push(task) });
   await Promise.all(tasks);
-  assert.equal(fetch.mock.callCount(), 3);
+  assert.equal(fetch.mock.callCount(), 4);
   assert.ok(fetch.mock.calls.some(call => call.arguments[0] === OFFICIAL_CSV_URL));
   assert.equal(writes.find(([key]) => key === 'npa7320:catalog:v1')[1].current.recordCount, 510);
-  assert.equal(writes.find(([key]) => key === 'mobile-camera:catalog:v1')[1].current.recordCount, 12);
+  assert.equal(writes.find(([key]) => key === 'mobile-camera:catalog:v1')[1].current.recordCount, 18);
 });
 
 test('Cron build yields deterministic normalized point hash', async () => {
