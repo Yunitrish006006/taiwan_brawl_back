@@ -37,6 +37,11 @@ test('removed official Taichung rows are removed rather than restored from stale
   const fetcher = async url => new Response(url.includes('newdatacenter') ? taichung : url.includes('hccp') ? hsinchu : html);
   await syncMobileCatalog({SPEED_CAMERA_DATA:kv}, fetcher);
   assert.equal(JSON.parse(vals.get(MOBILE_CATALOG_KEY)).current.recordCount, 68);
+  await syncMobileCatalog({SPEED_CAMERA_DATA:kv}, async url => {
+    if (url.includes('newdatacenter')) throw new Error('offline');
+    return fetcher(url);
+  });
+  assert.equal(JSON.parse(vals.get(MOBILE_CATALOG_KEY)).current.recordCount, 68);
   taichung = csv(refs.slice(0,50).map(p=>({...p, address:p.address+'取消'})));
   await syncMobileCatalog({SPEED_CAMERA_DATA:kv}, fetcher);
   const current = JSON.parse(vals.get(MOBILE_CATALOG_KEY)).current;
