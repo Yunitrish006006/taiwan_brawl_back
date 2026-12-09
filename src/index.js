@@ -2,9 +2,12 @@ import { getAssetFromKV } from '@cloudflare/kv-asset-handler';
 
 import { handleApiRequest } from './api/api_router.js';
 import { handleMediaRequest } from './api/media_api.js';
+import { handleHouseholdPage } from './features/household_page.js';
 import { handlePrivacyPolicy } from './core/privacy_policy.js';
 import { RoyaleRoom } from './royale/royale_room.js';
 import { corsHeaders, jsonResponse } from './core/utils.js';
+import { drainLifecycleOutbox } from './features/account_lifecycle.js';
+import { maintenanceEnabled, maintenanceResponse } from './core/maintenance.js';
 
 function buildAssetRequest(request, pathname) {
   if (pathname !== '/') {
@@ -42,6 +45,10 @@ export { ChatRoom } from './rooms/chat_room.js';
 export { SignalRoom } from './rooms/signal_room.js';
 
 export default {
+  async scheduled(controller, env, ctx) {
+    if (maintenanceEnabled(env)) return;
+    ctx.waitUntil(drainLifecycleOutbox(env));
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
@@ -49,9 +56,16 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
 
+    if (maintenanceEnabled(env) && url.pathname.startsWith('/api/') && url.pathname !== '/api/health') {
+      return maintenanceResponse();
+    }
+
     if (url.pathname === '/privacy') {
       return handlePrivacyPolicy(request);
     }
+
+    const householdResponse = await handleHouseholdPage(request, env, url);
+    if (householdResponse) return householdResponse;
 
     const mediaResponse = await handleMediaRequest(request, env, url);
     if (mediaResponse) {

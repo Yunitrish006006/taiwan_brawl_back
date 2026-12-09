@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 
 import {
   __resetGoogleJwkCacheForTests,
@@ -86,6 +87,21 @@ function jwkFetcher(jwk) {
 
 // ── verifyGoogleIdToken tests ──────────────────────────────────────────────────
 
+test('production deployment config supplies an explicit Google audience to the real verifier', async () => {
+  const { vars } = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.match(vars.GOOGLE_CLIENT_ID, /^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/);
+  const clientIds = [...new Set([vars.GOOGLE_CLIENT_ID, ...vars.GOOGLE_CLIENT_IDS.split(',')])];
+  assert.equal(clientIds.length, 2, 'only this App Web/server and iOS audiences are authorized');
+  for (const audience of clientIds) {
+    assert.match(audience, /^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/);
+    __resetGoogleJwkCacheForTests();
+    const { jwk, token } = await signedGoogleToken({ aud: audience });
+    assert.equal((await verifyGoogleIdToken(token, vars, { fetcher: jwkFetcher(jwk) }))?.sub, 'google-sub-1');
+  }
+  const unrelated = await signedGoogleToken({ aud: 'unrelated-client.apps.googleusercontent.com' });
+  assert.equal(await verifyGoogleIdToken(unrelated.token, vars, { fetcher: jwkFetcher(unrelated.jwk) }), null);
+});
+
 test('verifyGoogleIdToken verifies signature and required claims', async () => {
   __resetGoogleJwkCacheForTests();
   const { jwk, token } = await signedGoogleToken();
@@ -105,6 +121,32 @@ test('verifyGoogleIdToken verifies signature and required claims', async () => {
     name: 'Test User',
     picture: 'https://example.com/avatar.png'
   });
+});
+
+test('Google rejection diagnostics identify the stage without credentials or personal claims', async () => {
+  __resetGoogleJwkCacheForTests();
+  const { jwk, token } = await signedGoogleToken();
+  const failures = [];
+  assert.equal(await verifyGoogleIdToken(token, {}, { onFailure: d => failures.push(d) }), null);
+  assert.equal(failures[0].reason, 'AUDIENCE_MISMATCH');
+  assert.equal(await verifyGoogleIdToken(token, { GOOGLE_CLIENT_ID: CLIENT_ID }, {
+    fetcher: async () => { throw Error('private transport details'); }, onFailure: d => failures.push(d)
+  }), null);
+  assert.equal(failures[1].reason, 'KEY_FETCH_FAILED');
+  const serialized = JSON.stringify(failures);
+  for (const privateValue of [token, 'user@example.com', 'google-sub-1', 'private transport details']) {
+    assert.equal(serialized.includes(privateValue), false);
+  }
+  assert.ok(jwk);
+});
+
+test('verifyGoogleIdToken rejects tokens when no audience is configured', async () => {
+  __resetGoogleJwkCacheForTests();
+  const { jwk, token } = await signedGoogleToken();
+
+  const user = await verifyGoogleIdToken(token, {}, { fetcher: jwkFetcher(jwk) });
+
+  assert.equal(user, null);
 });
 
 test('verifyGoogleIdToken rejects tokens for another audience', async () => {

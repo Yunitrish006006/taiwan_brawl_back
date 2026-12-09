@@ -13,9 +13,6 @@ import {
 const SESSION_TTL_SECONDS = 30 * 24 * 3600;
 const SESSION_DURATION_MS = SESSION_TTL_SECONDS * 1000;
 const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
-const DEFAULT_GOOGLE_CLIENT_IDS = [
-  '310421071956-1ctfspu1f772ehkatigsgd2vq1ui4bks.apps.googleusercontent.com'
-];
 
 let googleJwkCache = {
   keys: null,
@@ -96,9 +93,16 @@ async function attachGoogleSub(env, userId, googleSub) {
     .run();
 }
 
-async function createSession(userId, env) {
+export async function createSession(userId, env) {
   const sessionId = generateSessionId();
   const expiresAt = new Date(Date.now() + SESSION_DURATION_MS).toISOString();
+  if(env.DATABASE_MODE==='split') {
+    const results=await env.DB.batch([
+      env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(userId),
+      env.DB.prepare("INSERT INTO sessions(id,user_id,expires_at) SELECT ?,id,? FROM users WHERE id=? AND lifecycle_status='active'").bind(sessionId,expiresAt,userId)
+    ]);
+    return results[1].meta.changes===1 ? sessionId : null;
+  }
   await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId).run();
   await env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)')
     .bind(sessionId, userId, expiresAt)
@@ -165,8 +169,10 @@ function configuredGoogleClientIds(env, clientIds) {
     .flatMap((value) => String(value).split(','))
     .map((value) => value.trim())
     .filter(Boolean);
-  const values = configured.length > 0 ? configured : DEFAULT_GOOGLE_CLIENT_IDS;
-  return new Set(values);
+  // OAuth audiences are deployment configuration. Never silently accept a
+  // repository-owned client id: each Worker environment must opt in through
+  // GOOGLE_CLIENT_ID(S), while tests can pass options.clientIds explicitly.
+  return new Set(configured);
 }
 
 function cacheMaxAgeMs(cacheControl) {
@@ -238,9 +244,13 @@ function validateGooglePayload(payload, allowedClientIds, nowSeconds) {
 }
 
 export async function verifyGoogleIdToken(idToken, env, options = {}) {
+  const rejected = (reason, details = {}) => {
+    try { options.onFailure?.({ reason, ...details }); } catch {}
+    return null;
+  };
   const parsedToken = parseGoogleIdToken(idToken);
   if (!parsedToken) {
-    return null;
+    return rejected('MALFORMED_TOKEN');
   }
 
   const nowMs = options.nowMs ?? Date.now();
@@ -251,18 +261,29 @@ export async function verifyGoogleIdToken(idToken, env, options = {}) {
     Math.floor(nowMs / 1000)
   );
   if (!googleUser) {
-    return null;
+    const p = parsedToken.payload;
+    if (!p?.sub || !p?.email || p.email_verified !== true) return rejected('INVALID_CLAIMS');
+    if (!allowedClientIds.has(String(p.aud || ''))) {
+      const audience = /^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(String(p.aud)) ? String(p.aud) : 'unrecognized';
+      return rejected('AUDIENCE_MISMATCH', { audience, configuredAudienceCount: allowedClientIds.size });
+    }
+    if (!['accounts.google.com', 'https://accounts.google.com'].includes(p.iss)) return rejected('ISSUER_MISMATCH');
+    return rejected('EXPIRED_TOKEN');
   }
 
+  let keys;
   try {
-    const keys = await fetchGoogleJwks(options.fetcher ?? fetch, nowMs);
+    keys = await fetchGoogleJwks(options.fetcher ?? fetch, nowMs);
+  } catch (_) {
+    return rejected('KEY_FETCH_FAILED');
+  }
+  try {
     const key = keys.find((entry) => entry.kid === parsedToken.header.kid);
-    if (!key || !(await verifyTokenSignature(parsedToken, key))) {
-      return null;
-    }
+    if (!key) return rejected('KEY_ID_NOT_FOUND');
+    if (!(await verifyTokenSignature(parsedToken, key))) return rejected('INVALID_SIGNATURE');
     return googleUser;
   } catch (_) {
-    return null;
+    return rejected('CRYPTO_ERROR');
   }
 }
 
@@ -279,7 +300,9 @@ export async function handleGoogleLogin(request, env) {
     return jsonResponse({ error: 'Missing id_token' }, 400, request);
   }
 
-  const googleUser = await verifyGoogleIdToken(body.id_token, env);
+  const googleUser = await verifyGoogleIdToken(body.id_token, env, {
+    onFailure: (diagnostic) => console.warn('google_id_token_rejected', diagnostic)
+  });
   if (!googleUser) {
     return jsonResponse({ error: 'Invalid Google token' }, 401, request);
   }
@@ -296,6 +319,10 @@ export async function handleGoogleLogin(request, env) {
   }
 
   const effectiveAvatarUrl = resolveGoogleLoginAvatarUrl(user, googleUser.picture);
+  if(env.DATABASE_MODE==='split') {
+    const active=await env.DB.prepare('SELECT lifecycle_status FROM users WHERE id=?').bind(user.id).first();
+    if(active?.lifecycle_status!=='active') return jsonResponse({error:'Account unavailable'},403,request);
+  }
 
   await env.DB.prepare(
     `UPDATE users
@@ -309,6 +336,7 @@ export async function handleGoogleLogin(request, env) {
   user = await fetchMappedUserById(env, user.id);
 
   const sessionId = await createSession(user.id, env);
+  if(!sessionId) return jsonResponse({error:'Account unavailable'},403,request);
   return authJsonResponse(
     request,
     {

@@ -19,10 +19,6 @@ export function getRequestId(request) {
   return request.headers.get(REQUEST_ID_HEADER) || generateRequestId();
 }
 
-const DEFAULT_ALLOWED_ORIGINS = new Set([
-  'https://taiwan-brawl-api.yunitrish0419.workers.dev'
-]);
-
 // Strict list of allowed localhost ports for development
 const ALLOWED_LOCALHOST_PORTS = new Set([
   '3000', '3001', '3002',    // Common React/Vite dev servers
@@ -64,7 +60,6 @@ function isAllowedCorsOrigin(origin, request) {
   }
   return (
     origin === requestOrigin(request) ||
-    DEFAULT_ALLOWED_ORIGINS.has(origin) ||
     isAllowedLocalDevOrigin(origin)
   );
 }
@@ -73,7 +68,7 @@ export function corsHeaders(request) {
   const origin = request?.headers?.get('Origin') ?? null;
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-ID'
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-ID, X-Expected-Account-ID'
   };
   if (isAllowedCorsOrigin(origin, request)) {
     headers['Access-Control-Allow-Origin'] = origin;
@@ -233,6 +228,10 @@ export async function getCurrentUser(request, env) {
 
   if (!session || new Date(session.expires_at) < new Date()) {
     return null;
+  }
+  if(env.DATABASE_MODE==='split') {
+    const account=await env.DB.prepare('SELECT lifecycle_status FROM users WHERE id=?').bind(session.user_id).first();
+    if(account?.lifecycle_status!=='active') return null;
   }
 
   // Throttle DB writes: only update if 3+ minutes since last update
