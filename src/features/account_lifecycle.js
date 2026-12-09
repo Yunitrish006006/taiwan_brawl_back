@@ -63,6 +63,10 @@ export async function deliverLifecycle(env,event,target,now=new Date().toISOStri
     );
   } else {
     statements.push(
+      p('DELETE FROM household_profiles WHERE owner_id=?',user),
+      p('DELETE FROM household_characters WHERE owner_id=?',user),
+      p('DELETE FROM household_players WHERE owner_id=?',user),
+      p('DELETE FROM household_shares WHERE owner_id=?',user),
       p('DELETE FROM mini_royale_user_deck_character_events WHERE user_id=? OR deck_id IN(SELECT id FROM mini_royale_user_decks WHERE user_id=?)',user,user),
       p('DELETE FROM mini_royale_user_deck_characters WHERE user_id=? OR deck_id IN(SELECT id FROM mini_royale_user_decks WHERE user_id=?)',user,user),
       p('DELETE FROM mini_royale_user_deck_cards WHERE deck_id IN(SELECT id FROM mini_royale_user_decks WHERE user_id=?)',user),

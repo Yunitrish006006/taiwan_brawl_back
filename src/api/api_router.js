@@ -29,6 +29,7 @@ import {
 import { corsHeaders, jsonResponse } from '../core/utils.js';
 import { checkRateLimit, rateLimitHeaders } from '../core/rate_limit.js';
 import { handleCouplesApi } from './couples_api.js';
+import { handleHouseholdApi } from './household_api.js';
 
 async function handleHealth(request) {
   return jsonResponse({ ok: true, message: 'taiwan brawl api alive' }, 200, request);
@@ -121,6 +122,7 @@ export async function handleApiRequest(request, env, url, ctx) {
   }
 
   const dynamicHandlers = [
+    handleHouseholdApi,
     handleDynamicFriendRoutes,
     handleDynamicRoomRoutes,
     handleDynamicAdminRoutes,

@@ -2,6 +2,7 @@ import { getAssetFromKV } from '@cloudflare/kv-asset-handler';
 
 import { handleApiRequest } from './api/api_router.js';
 import { handleMediaRequest } from './api/media_api.js';
+import { handleHouseholdPage } from './features/household_page.js';
 import { handlePrivacyPolicy } from './core/privacy_policy.js';
 import { RoyaleRoom } from './royale/royale_room.js';
 import { corsHeaders, jsonResponse } from './core/utils.js';
@@ -62,6 +63,9 @@ export default {
     if (url.pathname === '/privacy') {
       return handlePrivacyPolicy(request);
     }
+
+    const householdResponse = await handleHouseholdPage(request, env, url);
+    if (householdResponse) return householdResponse;
 
     const mediaResponse = await handleMediaRequest(request, env, url);
     if (mediaResponse) {
