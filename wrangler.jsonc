@@ -14,6 +14,9 @@
 		"MAINTENANCE_MODE": "false",
 		"GAME_CATALOG_TRUST_KEYS": "{\"catalog-prod-2026-10\":{\"publisher\":\"taiwan-brawl\",\"publicKey\":\"4WyFxNR343aaKu1ccZNpBGg4OQ2D3qH7ekYMAJzFQ1c\"}}"
 	},
+	"services": [
+        { "binding": "SPEED_CAMERA_API", "service": "taiwan-brawl-speed-camera-production" }
+    ],
 	"observability": {
 		"enabled": true
 	},
