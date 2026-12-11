@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import {
+  normalizeKeychainPrivateKey,
   readCatalogTrustRoot,
   verifyCatalogKeyPair,
 } from '../scripts/verify-keychain-catalog-key.mjs';
@@ -18,6 +19,18 @@ function makePair() {
 test('Keychain verification accepts a matching Ed25519 pair without exporting the key', () => {
   const pair = makePair();
   assert.equal(verifyCatalogKeyPair(pair.privatePem, pair.publicKey), true);
+});
+
+test('Keychain verification accepts a base64-wrapped PEM without writing it', () => {
+  const pair = makePair();
+  const stored = Buffer.from(pair.privatePem, 'utf8').toString('base64');
+  assert.equal(verifyCatalogKeyPair(normalizeKeychainPrivateKey(stored), pair.publicKey), true);
+  assert.equal(verifyCatalogKeyPair(normalizeKeychainPrivateKey(pair.privatePem), pair.publicKey), true);
+});
+
+test('Keychain normalization rejects malformed or non-PEM data', () => {
+  assert.throws(() => normalizeKeychainPrivateKey('not base64!'), /PKCS#8/);
+  assert.throws(() => normalizeKeychainPrivateKey(Buffer.from('not a key').toString('base64')), /PKCS#8/);
 });
 
 test('Keychain verification rejects a mismatched public key', () => {

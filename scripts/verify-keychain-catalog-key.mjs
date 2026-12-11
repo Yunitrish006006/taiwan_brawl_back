@@ -13,6 +13,22 @@ const KEY_ID = 'catalog-prod-2026-10';
 const PUBLISHER = 'taiwan-brawl';
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 
+// Login Keychain items may store the PKCS#8 PEM directly or as base64 text.
+// Normalize only in memory; never print or write the private key.
+export function normalizeKeychainPrivateKey(value) {
+  if (typeof value !== 'string') throw new TypeError('Keychain private key is not text.');
+  const trimmed = value.trim();
+  if (trimmed.startsWith('-----BEGIN PRIVATE KEY-----')) return trimmed;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(trimmed)) {
+    throw new TypeError('Keychain private key must be PKCS#8 PEM or base64-encoded PEM.');
+  }
+  const decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim();
+  if (!decoded.startsWith('-----BEGIN PRIVATE KEY-----')) {
+    throw new TypeError('Keychain private key must be PKCS#8 PEM or base64-encoded PEM.');
+  }
+  return decoded;
+}
+
 export function verifyCatalogKeyPair(privateKeyPem, publicKeyBase64Url) {
   const privateKey = createPrivateKey(privateKeyPem);
   if (privateKey.asymmetricKeyType !== 'ed25519') {
@@ -83,10 +99,10 @@ function parseArgs(args) {
 async function main() {
   try {
     const args = parseArgs(process.argv.slice(2));
-    const privateKeyPem = readKeychainGenericPassword({
+    const privateKeyPem = normalizeKeychainPrivateKey(readKeychainGenericPassword({
       service: args.get('--service'),
       account: args.get('--account'),
-    });
+    }));
     const wrangler = await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
     const trustRoot = readCatalogTrustRoot(wrangler);
     verifyCatalogKeyPair(privateKeyPem, trustRoot.publicKey);
